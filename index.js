@@ -1,0 +1,266 @@
+const express = require('express');
+const cors = require('cors');
+const sqlite3 = require('sqlite3').verbose();
+const { exec } = require('child_process');
+const path = require('path');
+const { promisify } = require('util');
+
+const execAsync = promisify(exec);
+
+const app = express();
+const port = 3001;
+
+app.use(cors());
+app.use(express.json());
+
+// Connect to SQLite database
+const dbPath = path.join(__dirname, '../aelios-surplus-funds/database/aelios_surplus.db');
+const db = new sqlite3.Database(dbPath, (err) => {
+  if (err) {
+    console.error('Error connecting to SQLite database:', err.message);
+  } else {
+    console.log('Connected to SQLite database:', dbPath);
+  }
+});
+
+// Promisify database methods
+const dbAll = promisify(db.all.bind(db));
+const dbGet = promisify(db.get.bind(db));
+const dbRun = promisify(db.run.bind(db));
+
+// Root endpoint
+app.get('/', (req, res) => {
+  res.send('Aelios Surplus Funds Backend - Connected to SQLite');
+});
+
+// API endpoint to get dashboard data
+app.get('/api/dashboard', async (req, res) => {
+  try {
+    const data = {};
+
+    const totalLeadsResult = await dbGet("SELECT COUNT(*) as total_leads FROM leads");
+    data.total_leads = totalLeadsResult.total_leads;
+
+    const totalSurplusResult = await dbGet("SELECT SUM(amount) as total_surplus FROM leads");
+    data.total_surplus = totalSurplusResult.total_surplus || 0;
+
+    const statusCountsResult = await dbAll("SELECT status, COUNT(*) as count FROM leads GROUP BY status");
+    data.status_counts = statusCountsResult;
+
+    const alertCountsResult = await dbAll("SELECT alert_level, COUNT(*) as count FROM leads WHERE alert_level IS NOT NULL GROUP BY alert_level");
+    data.alert_counts = alertCountsResult;
+
+    res.json(data);
+  } catch (err) {
+    console.error('Error fetching dashboard data:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to get all leads
+app.get('/api/leads', async (req, res) => {
+  try {
+    const sql = "SELECT * FROM leads ORDER BY amount DESC";
+    const results = await dbAll(sql);
+    res.json(results);
+  } catch (err) {
+    console.error('Error fetching leads:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to get a single lead by ID
+app.get('/api/leads/:id', async (req, res) => {
+  try {
+    const lead = await dbGet("SELECT * FROM leads WHERE id = ?", [req.params.id]);
+
+    if (lead) {
+      const heirs = await dbAll("SELECT * FROM heirs WHERE lead_id = ?", [req.params.id]);
+      lead.heirs = heirs;
+      res.json(lead);
+    } else {
+      res.status(404).json({ message: 'Lead not found' });
+    }
+  } catch (err) {
+    console.error('Error fetching lead:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to get payment information
+app.get('/api/payments', async (req, res) => {
+  try {
+    const sql = `
+      SELECT id, case_number, amount, status, expected_payment_date,
+             claim_filed_date, county_approval_date
+      FROM leads
+      WHERE status IN ('Payment Pending', 'Paid', 'Claim Filed')
+      ORDER BY expected_payment_date DESC
+    `;
+    const results = await dbAll(sql);
+    res.json(results);
+  } catch (err) {
+    console.error('Error fetching payments:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to add a new lead
+app.post('/api/leads', async (req, res) => {
+  try {
+    const { case_number, county, amount, status, owner_name, owner_address } = req.body;
+
+    const sql = `
+      INSERT INTO leads (case_number, county, amount, status, owner_name, owner_address, date_added)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+    `;
+
+    const result = await dbRun(sql, [case_number, county, amount, status || 'New', owner_name, owner_address]);
+    res.json({ id: result.lastID, message: 'Lead added successfully' });
+  } catch (err) {
+    console.error('Error adding lead:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to update a lead
+app.put('/api/leads/:id', async (req, res) => {
+  try {
+    const { status, expected_payment_date, claim_filed_date, county_approval_date, alert_level, alert_message } = req.body;
+
+    const sql = `
+      UPDATE leads
+      SET status = ?, expected_payment_date = ?, claim_filed_date = ?,
+          county_approval_date = ?, alert_level = ?, alert_message = ?
+      WHERE id = ?
+    `;
+
+    await dbRun(sql, [status, expected_payment_date, claim_filed_date, county_approval_date, alert_level, alert_message, req.params.id]);
+    res.json({ message: 'Lead updated successfully' });
+  } catch (err) {
+    console.error('Error updating lead:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to add an heir
+app.post('/api/heirs', async (req, res) => {
+  try {
+    const { lead_id, name, phone, email, address, notes } = req.body;
+
+    const sql = `
+      INSERT INTO heirs (lead_id, name, phone, email, address, notes)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
+
+    const result = await dbRun(sql, [lead_id, name, phone, email, address, notes]);
+    res.json({ id: result.lastID, message: 'Heir added successfully' });
+  } catch (err) {
+    console.error('Error adding heir:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to run Florida scraper
+app.post('/api/scrapers/florida', async (req, res) => {
+  try {
+    const { county } = req.body;
+    const scraperPath = path.join(__dirname, '../aelios-surplus-funds/scrapers/florida_counties.py');
+
+    const command = county
+      ? `python3 "${scraperPath}" --county "${county}"`
+      : `python3 "${scraperPath}"`;
+
+    const { stdout, stderr } = await execAsync(command);
+
+    res.json({
+      success: true,
+      output: stdout,
+      error: stderr || null
+    });
+  } catch (err) {
+    console.error('Error running Florida scraper:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to run Texas scraper
+app.post('/api/scrapers/texas', async (req, res) => {
+  try {
+    const { county } = req.body;
+    const scraperPath = path.join(__dirname, '../aelios-surplus-funds/scrapers/texas_counties.py');
+
+    const command = county
+      ? `python3 "${scraperPath}" --county "${county}"`
+      : `python3 "${scraperPath}"`;
+
+    const { stdout, stderr } = await execAsync(command);
+
+    res.json({
+      success: true,
+      output: stdout,
+      error: stderr || null
+    });
+  } catch (err) {
+    console.error('Error running Texas scraper:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to generate email template
+app.post('/api/templates/email', async (req, res) => {
+  try {
+    const { heir_name, case_number, county, amount } = req.body;
+    const templatePath = path.join(__dirname, '../aelios-surplus-funds/templates/template_filler.py');
+
+    const command = `python3 "${templatePath}" --type email --heir_name "${heir_name}" --case_number "${case_number}" --county "${county}" --amount "${amount}"`;
+
+    const { stdout, stderr } = await execAsync(command);
+
+    res.json({
+      success: true,
+      email: stdout,
+      error: stderr || null
+    });
+  } catch (err) {
+    console.error('Error generating email:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// API endpoint to generate letter template
+app.post('/api/templates/letter', async (req, res) => {
+  try {
+    const { heir_name, case_number, county, amount, heir_address } = req.body;
+    const templatePath = path.join(__dirname, '../aelios-surplus-funds/templates/template_filler.py');
+
+    const command = `python3 "${templatePath}" --type letter --heir_name "${heir_name}" --case_number "${case_number}" --county "${county}" --amount "${amount}" --heir_address "${heir_address}"`;
+
+    const { stdout, stderr } = await execAsync(command);
+
+    res.json({
+      success: true,
+      letter: stdout,
+      error: stderr || null
+    });
+  } catch (err) {
+    console.error('Error generating letter:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.listen(port, () => {
+  console.log(`Server running at http://localhost:${port}`);
+});
+
+// Graceful shutdown
+process.on('SIGINT', () => {
+  db.close((err) => {
+    if (err) {
+      console.error('Error closing database:', err.message);
+    } else {
+      console.log('Database connection closed.');
+    }
+    process.exit(0);
+  });
+});
