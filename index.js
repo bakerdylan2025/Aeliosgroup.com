@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const sqlite3 = require('sqlite3').verbose();
+const { Client, Pool } = require('pg');
 const { exec } = require('child_process');
 const path = require('path');
 const { promisify } = require('util');
@@ -8,29 +9,113 @@ const { promisify } = require('util');
 const execAsync = promisify(exec);
 
 const app = express();
-const port = 3001;
+const port = process.env.PORT || 3001;
 
 app.use(cors());
 app.use(express.json());
 
-// Connect to SQLite database
-const dbPath = path.join(__dirname, '../aelios-surplus-funds/database/aelios_surplus.db');
-const db = new sqlite3.Database(dbPath, (err) => {
-  if (err) {
-    console.error('Error connecting to SQLite database:', err.message);
-  } else {
-    console.log('Connected to SQLite database:', dbPath);
-  }
-});
+// Database setup - use PostgreSQL in production, SQLite in development
+let db;
+let dbAll, dbGet, dbRun;
+const isProduction = process.env.NODE_ENV === 'production' || process.env.DATABASE_URL;
 
-// Promisify database methods
-const dbAll = promisify(db.all.bind(db));
-const dbGet = promisify(db.get.bind(db));
-const dbRun = promisify(db.run.bind(db));
+if (isProduction && process.env.DATABASE_URL) {
+  // PostgreSQL for production
+  console.log('Using PostgreSQL database');
+  const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: process.env.DATABASE_URL.includes('render.com') ? { rejectUnauthorized: false } : undefined
+  });
+
+  // Promisified PostgreSQL query functions
+  dbAll = async (query, params = []) => {
+    let paramIndex = 1;
+    const parameterized = query.replace(/\?/g, () => `$${paramIndex++}`);
+    const result = await pool.query(parameterized, params);
+    return result.rows;
+  };
+
+  dbGet = async (query, params = []) => {
+    let paramIndex = 1;
+    const parameterized = query.replace(/\?/g, () => `$${paramIndex++}`);
+    const result = await pool.query(parameterized, params);
+    return result.rows[0];
+  };
+
+  dbRun = async (query, params = []) => {
+    let paramIndex = 1;
+    const parameterized = query.replace(/\?/g, () => `$${paramIndex++}`);
+    // For INSERT statements with RETURNING, add RETURNING id
+    let finalQuery = parameterized;
+    if (parameterized.trim().toUpperCase().startsWith('INSERT')) {
+      finalQuery = parameterized + ' RETURNING id';
+    }
+    const result = await pool.query(finalQuery, params);
+    return { lastID: result.rows[0]?.id, changes: result.rowCount };
+  };
+
+  // Initialize PostgreSQL database
+  (async () => {
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS leads (
+          id SERIAL PRIMARY KEY,
+          case_number VARCHAR(255),
+          county VARCHAR(255),
+          amount NUMERIC(10, 2),
+          status VARCHAR(255) DEFAULT 'New',
+          date_added TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          expected_payment_date DATE,
+          claim_filed_date DATE,
+          county_approval_date DATE,
+          alert_level VARCHAR(255),
+          alert_message TEXT,
+          owner_name VARCHAR(255),
+          owner_address TEXT
+        )
+      `);
+
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS heirs (
+          id SERIAL PRIMARY KEY,
+          lead_id INTEGER,
+          name VARCHAR(255),
+          phone VARCHAR(255),
+          email VARCHAR(255),
+          address TEXT,
+          notes TEXT,
+          FOREIGN KEY (lead_id) REFERENCES leads (id) ON DELETE CASCADE
+        )
+      `);
+
+      console.log('PostgreSQL tables initialized');
+    } catch (err) {
+      console.error('Error initializing PostgreSQL:', err);
+    }
+  })();
+
+} else {
+  // SQLite for local development
+  console.log('Using SQLite database');
+  const dbPath = path.join(__dirname, '../aelios-surplus-funds/database/aelios_surplus.db');
+  db = new sqlite3.Database(dbPath, (err) => {
+    if (err) {
+      console.error('Error connecting to SQLite database:', err.message);
+    } else {
+      console.log('Connected to SQLite database:', dbPath);
+    }
+  });
+
+  // Promisify database methods for SQLite
+  dbAll = promisify(db.all.bind(db));
+  dbGet = promisify(db.get.bind(db));
+  dbRun = promisify(db.run.bind(db));
+}
 
 // Root endpoint
 app.get('/', (req, res) => {
-  res.send('Aelios Surplus Funds Backend - Connected to SQLite');
+  const dbType = isProduction && process.env.DATABASE_URL ? 'PostgreSQL' : 'SQLite';
+  res.send(`Aelios Surplus Funds Backend - Connected to ${dbType}`);
 });
 
 // API endpoint to get dashboard data
@@ -255,12 +340,16 @@ app.listen(port, () => {
 
 // Graceful shutdown
 process.on('SIGINT', () => {
-  db.close((err) => {
-    if (err) {
-      console.error('Error closing database:', err.message);
-    } else {
-      console.log('Database connection closed.');
-    }
+  if (db && db.close) {
+    db.close((err) => {
+      if (err) {
+        console.error('Error closing database:', err.message);
+      } else {
+        console.log('Database connection closed.');
+      }
+      process.exit(0);
+    });
+  } else {
     process.exit(0);
-  });
+  }
 });
