@@ -2,13 +2,10 @@
 const { Client } = require('pg');
 
 async function initializeDatabase() {
-  // Hardcoding connection details as environment variables are not being picked up
+  // Use DATABASE_URL from environment (provided by Render)
   const client = new Client({
-    host: '172.25.32.1',
-    port: 5432,
-    database: 'aelios_surplus_funds',
-    user: 'aelios_user',
-    password: '1077',
+    connectionString: process.env.DATABASE_URL,
+    ssl: process.env.DATABASE_URL && process.env.DATABASE_URL.includes('render.com') ? { rejectUnauthorized: false } : undefined
   });
 
   try {
