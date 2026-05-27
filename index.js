@@ -13,6 +13,7 @@ const port = process.env.PORT || 3001;
 
 app.use(cors());
 app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
 
 // Database setup - use PostgreSQL in production, SQLite in development
 let db;
@@ -97,7 +98,7 @@ if (isProduction && process.env.DATABASE_URL) {
 } else {
   // SQLite for local development
   console.log('Using SQLite database');
-  const dbPath = path.join(__dirname, '../aelios-surplus-funds/database/aelios_surplus.db');
+  const dbPath = path.join(__dirname, 'database/aelios_surplus.db');
   db = new sqlite3.Database(dbPath, (err) => {
     if (err) {
       console.error('Error connecting to SQLite database:', err.message);
@@ -273,7 +274,7 @@ app.post('/api/scrapers/florida', async (req, res) => {
 app.post('/api/scrapers/texas', async (req, res) => {
   try {
     const { county } = req.body;
-    const scraperPath = path.join(__dirname, '../aelios-surplus-funds/scrapers/texas_counties.py');
+    const scraperPath = path.join(__dirname, 'scrapers/texas_counties.py');
 
     const command = county
       ? `python3 "${scraperPath}" --county "${county}"`
