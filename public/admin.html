@@ -168,17 +168,16 @@
             }
         }
 
-        async function runScraper() {
-            alert("Florida Scraper Started...");
-            await fetch(`${API_BASE}/api/scrapers/florida`, { method: 'POST', body: JSON.stringify({ county: 'Miami-Dade' }), headers: { 'Content-Type': 'application/json' } });
-            loadLeads();
-        }
-
-        loadDashboard();
-        loadLeads();
-    </script>
-</body>
-</html>                    alert(`${method.toUpperCase()} Dispatched successfully!`);
+        async function sendOutreach(id, method) {
+            try {
+                const res = await fetch(`${API_BASE}/api/leads/${id}/outreach`, { 
+                    method: 'POST', 
+                    body: JSON.stringify({ method }), 
+                    headers: { 'Content-Type': 'application/json' } 
+                });
+                const result = await res.json();
+                if (result.success) {
+                    alert(`${method.toUpperCase()} Dispatched successfully!`);
                     loadLeads();
                 } else {
                     alert("Error: " + result.error);
