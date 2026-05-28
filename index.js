@@ -267,6 +267,34 @@ app.post('/api/leads/:id/enrich', async (req, res) => {
   }
 });
 
+// API endpoint to trigger outreach
+app.post('/api/leads/:id/outreach', async (req, res) => {
+  try {
+    const { method } = req.body;
+    const lead = await dbGet("SELECT * FROM leads WHERE id = ?", [req.params.id]);
+    
+    if (!lead) return res.status(404).json({ error: "Lead not found" });
+    
+    const contact = method === 'sms' ? lead.owner_phone : lead.owner_email;
+    if (!contact) return res.status(400).json({ error: `Missing ${method} contact info. Run Skip Trace first.` });
+
+    const outreachPath = path.join(__dirname, 'scrapers/outreach.py');
+    const command = `python3 "${outreachPath}" --method "${method}" --name "${lead.owner_name}" --contact "${contact}" --case "${lead.case_number}" --amount "${lead.amount}"`;
+
+    const { stdout } = await execAsync(command);
+    const result = JSON.parse(stdout);
+
+    if (result.success) {
+      await dbRun("UPDATE leads SET outreach_status = ?, last_contact_date = datetime('now') WHERE id = ?", [`Contacted (${method.toUpperCase()})`, req.params.id]);
+      res.json(result);
+    } else {
+      res.status(500).json({ error: "Outreach failed" });
+    }
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // API endpoint to add an heir
 app.post('/api/heirs', async (req, res) => {
   try {

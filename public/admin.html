@@ -131,6 +131,7 @@
                             <td><span class="badge ${lead.outreach_status === 'Pending' ? 'badge-pending' : 'badge-outreach'}">${lead.outreach_status}</span></td>
                             <td>
                                 <button class="btn-enrich" onclick="skipTrace(${lead.id})">Skip Trace</button>
+                                <button class="btn-enrich" style="background: #10b981; margin-top: 4px;" onclick="sendOutreach(${lead.id}, 'sms')">Send SMS</button>
                             </td>
                         </tr>
                     `;
@@ -164,6 +165,26 @@
                 alert("Failed to connect to AI Engine");
                 btn.innerText = "Skip Trace";
                 btn.disabled = false;
+            }
+        }
+
+        async function runScraper() {
+            alert("Florida Scraper Started...");
+            await fetch(`${API_BASE}/api/scrapers/florida`, { method: 'POST', body: JSON.stringify({ county: 'Miami-Dade' }), headers: { 'Content-Type': 'application/json' } });
+            loadLeads();
+        }
+
+        loadDashboard();
+        loadLeads();
+    </script>
+</body>
+</html>                    alert(`${method.toUpperCase()} Dispatched successfully!`);
+                    loadLeads();
+                } else {
+                    alert("Error: " + result.error);
+                }
+            } catch (err) {
+                alert("Outreach Engine Offline");
             }
         }
 
