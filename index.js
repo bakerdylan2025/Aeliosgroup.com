@@ -199,14 +199,14 @@ app.get('/api/payments', async (req, res) => {
 // API endpoint to add a new lead
 app.post('/api/leads', async (req, res) => {
   try {
-    const { case_number, county, amount, status, owner_name, owner_address } = req.body;
+    const { case_number, county, amount, status, owner_name, owner_address, owner_phone, owner_email, social_links } = req.body;
 
     const sql = `
-      INSERT INTO leads (case_number, county, amount, status, owner_name, owner_address, date_added)
-      VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+      INSERT INTO leads (case_number, county, amount, status, owner_name, owner_address, owner_phone, owner_email, social_links, date_added)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
     `;
 
-    const result = await dbRun(sql, [case_number, county, amount, status || 'New', owner_name, owner_address]);
+    const result = await dbRun(sql, [case_number, county, amount, status || 'New', owner_name, owner_address, owner_phone, owner_email, social_links]);
     res.json({ id: result.lastID, message: 'Lead added successfully' });
   } catch (err) {
     console.error('Error adding lead:', err.message);
@@ -235,6 +235,38 @@ app.put('/api/leads/:id', async (req, res) => {
   }
 });
 
+// API endpoint to enrich a lead via skip trace
+app.post('/api/leads/:id/enrich', async (req, res) => {
+  try {
+    const lead = await dbGet("SELECT * FROM leads WHERE id = ?", [req.params.id]);
+    
+    if (!lead) {
+      return res.status(404).json({ error: "Lead not found" });
+    }
+
+    const skipTracePath = path.join(__dirname, 'scrapers/skip_trace.py');
+    const command = `python3 "${skipTracePath}" --name "${lead.owner_name}" --address "${lead.owner_address || ''}"`;
+
+    const { stdout, stderr } = await execAsync(command);
+    const enrichedData = JSON.parse(stdout);
+
+    if (enrichedData.success) {
+      const sql = `
+        UPDATE leads
+        SET owner_phone = ?, owner_email = ?, social_links = ?, outreach_status = 'Enriched'
+        WHERE id = ?
+      `;
+      await dbRun(sql, [enrichedData.phone, enrichedData.email, enrichedData.social, req.params.id]);
+      res.json({ success: true, data: enrichedData });
+    } else {
+      res.status(500).json({ error: "Enrichment failed", details: stderr });
+    }
+  } catch (err) {
+    console.error('Error enriching lead:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // API endpoint to add an heir
 app.post('/api/heirs', async (req, res) => {
   try {
@@ -257,7 +289,7 @@ app.post('/api/heirs', async (req, res) => {
 app.post('/api/scrapers/florida', async (req, res) => {
   try {
     const { county } = req.body;
-    const scraperPath = path.join(__dirname, '../aelios-surplus-funds/scrapers/florida_counties.py');
+    const scraperPath = path.join(__dirname, 'scrapers/florida_counties.py');
 
     const command = county
       ? `python3 "${scraperPath}" --county "${county}"`
@@ -303,7 +335,7 @@ app.post('/api/scrapers/texas', async (req, res) => {
 app.post('/api/templates/email', async (req, res) => {
   try {
     const { heir_name, case_number, county, amount } = req.body;
-    const templatePath = path.join(__dirname, '../aelios-surplus-funds/templates/template_filler.py');
+    const templatePath = path.join(__dirname, 'templates/template_filler.py');
 
     const command = `python3 "${templatePath}" --type email --heir_name "${heir_name}" --case_number "${case_number}" --county "${county}" --amount "${amount}"`;
 
@@ -324,7 +356,7 @@ app.post('/api/templates/email', async (req, res) => {
 app.post('/api/templates/letter', async (req, res) => {
   try {
     const { heir_name, case_number, county, amount, heir_address } = req.body;
-    const templatePath = path.join(__dirname, '../aelios-surplus-funds/templates/template_filler.py');
+    const templatePath = path.join(__dirname, 'templates/template_filler.py');
 
     const command = `python3 "${templatePath}" --type letter --heir_name "${heir_name}" --case_number "${case_number}" --county "${county}" --amount "${amount}" --heir_address "${heir_address}"`;
 

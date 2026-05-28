@@ -143,8 +143,28 @@
         }
 
         async function skipTrace(id) {
-            alert("Triggering AI Skip Trace for lead #" + id);
-            // In next phase, we will call the /api/leads/enrich endpoint
+            const btn = event.target;
+            btn.innerText = "Processing...";
+            btn.disabled = true;
+
+            try {
+                const res = await fetch(`${API_BASE}/api/leads/${id}/enrich`, { method: 'POST' });
+                const result = await res.json();
+                
+                if (result.success) {
+                    alert("Skip Trace Complete: " + result.data.phone);
+                    loadLeads();
+                } else {
+                    alert("Error: " + result.error);
+                    btn.innerText = "Skip Trace";
+                    btn.disabled = false;
+                }
+            } catch (err) {
+                console.error("Skip Trace error:", err);
+                alert("Failed to connect to AI Engine");
+                btn.innerText = "Skip Trace";
+                btn.disabled = false;
+            }
         }
 
         async function runScraper() {
