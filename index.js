@@ -72,7 +72,12 @@ if (isProduction && process.env.DATABASE_URL) {
           alert_level VARCHAR(255),
           alert_message TEXT,
           owner_name VARCHAR(255),
-          owner_address TEXT
+          owner_address TEXT,
+          owner_phone VARCHAR(50),
+          owner_email VARCHAR(255),
+          social_links TEXT,
+          outreach_status VARCHAR(50) DEFAULT 'Pending',
+          last_contact_date TIMESTAMP
         )
       `);
 
@@ -212,16 +217,17 @@ app.post('/api/leads', async (req, res) => {
 // API endpoint to update a lead
 app.put('/api/leads/:id', async (req, res) => {
   try {
-    const { status, expected_payment_date, claim_filed_date, county_approval_date, alert_level, alert_message } = req.body;
+    const { status, expected_payment_date, claim_filed_date, county_approval_date, alert_level, alert_message, owner_phone, owner_email, social_links, outreach_status } = req.body;
 
     const sql = `
       UPDATE leads
       SET status = ?, expected_payment_date = ?, claim_filed_date = ?,
-          county_approval_date = ?, alert_level = ?, alert_message = ?
+          county_approval_date = ?, alert_level = ?, alert_message = ?,
+          owner_phone = ?, owner_email = ?, social_links = ?, outreach_status = ?
       WHERE id = ?
     `;
 
-    await dbRun(sql, [status, expected_payment_date, claim_filed_date, county_approval_date, alert_level, alert_message, req.params.id]);
+    await dbRun(sql, [status, expected_payment_date, claim_filed_date, county_approval_date, alert_level, alert_message, owner_phone, owner_email, social_links, outreach_status, req.params.id]);
     res.json({ message: 'Lead updated successfully' });
   } catch (err) {
     console.error('Error updating lead:', err.message);

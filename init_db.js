@@ -32,7 +32,12 @@ async function initializeDatabase() {
           alert_level VARCHAR(255),
           alert_message TEXT,
           owner_name VARCHAR(255),
-          owner_address TEXT
+          owner_address TEXT,
+          owner_phone VARCHAR(50),
+          owner_email VARCHAR(255),
+          social_links TEXT,
+          outreach_status VARCHAR(50) DEFAULT 'Pending',
+          last_contact_date TIMESTAMP
         )
       `);
 
