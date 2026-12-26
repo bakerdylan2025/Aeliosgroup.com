@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Aelios Admin | Lead Management</title>
+    <link rel="stylesheet" href="/css/style.css">
+    <style>
+        body { background: #f1f5f9; display: flex; height: 100vh; overflow: hidden; }
+        .sidebar { width: 260px; background: #0f172a; color: white; padding: 20px; flex-shrink: 0; }
+        .main-content { flex-grow: 1; padding: 40px; overflow-y: auto; }
+        .sidebar h2 { color: #3b82f6; margin-bottom: 40px; font-size: 20px; }
+        .nav-link { display: block; padding: 12px; color: #94a3b8; text-decoration: none; border-radius: 8px; margin-bottom: 10px; }
+        .nav-link.active { background: #1e293b; color: white; }
+        .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; margin-bottom: 40px; }
+        .stat-card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .stat-card h4 { color: #64748b; font-size: 14px; margin-bottom: 5px; }
+        .stat-card .value { font-size: 24px; font-weight: 700; }
+        .table-container { background: white; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        table { width: 100%; border-collapse: collapse; }
+        th { text-align: left; padding: 12px; border-bottom: 2px solid #f1f5f9; color: #64748b; font-size: 13px; }
+        td { padding: 12px; border-bottom: 1px solid #f1f5f9; font-size: 14px; }
+        .badge { padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; }
+        .badge-new { background: #dcfce7; color: #166534; }
+        .badge-pending { background: #fef9c3; color: #854d0e; }
+        .badge-outreach { background: #e0f2fe; color: #0369a1; }
+        .header-actions { display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; }
+        .btn-enrich { background: #8b5cf6; color: white; border: none; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+        .btn-enrich:hover { background: #7c3aed; }
+    </style>
+</head>
+<body>
+    <div class="sidebar">
+        <h2>AELIOS ADMIN</h2>
+        <a href="#" class="nav-link active">Dashboard</a>
+        <a href="/" class="nav-link" style="margin-top: 100px;">Public Site</a>
+    </div>
+
+    <div class="main-content">
+        <div class="header-actions">
+            <h1>Lead Command Center</h1>
+            <button class="btn-primary" onclick="refresh()">Refresh Data</button>
+        </div>
+
+        <div class="stats-grid">
+            <div class="stat-card">
+                <h4>Total Leads</h4>
+                <div class="value" id="totalLeads">...</div>
+            </div>
+            <div class="stat-card">
+                <h4>Total Surplus</h4>
+                <div class="value" id="totalSurplus">$0.00</div>
+            </div>
+            <div class="stat-card">
+                <h4>Inquiries</h4>
+                <div class="value" id="totalInquiries">0</div>
+            </div>
+        </div>
+
+        <div class="table-container">
+            <h3>Surplus Leads</h3>
+            <table>
+                <thead><tr><th>Case</th><th>County</th><th>Amount</th><th>Owner</th><th>Address</th><th>Status</th></tr></thead>
+                <tbody id="leadsBody"></tbody>
+            </table>
+        </div>
+
+        <div class="table-container" style="margin-top: 20px;">
+            <h3>Website Inquiries</h3>
+            <table>
+                <thead><tr><th>Received</th><th>Name</th><th>Email</th><th>Property</th></tr></thead>
+                <tbody id="inquiriesBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+        async function getJson(url) {
+            const res = await fetch(url);
+            if (!res.ok) throw new Error(url + ' returned ' + res.status);
+            return res.json();
+        }
+
+        // textContent, never innerHTML: stored text is shown as text, not run as code.
+        function fill(id, rows) {
+            const body = document.getElementById(id);
+            body.replaceChildren(...rows.map((cells) => {
+                const tr = document.createElement('tr');
+                cells.forEach((value) => { tr.insertCell().textContent = value ?? ''; });
+                return tr;
+            }));
+        }
+
+        async function refresh() {
+            try {
+                const [totals, leads, inquiries] = await Promise.all(
+                    ['/api/dashboard', '/api/leads', '/api/inquiries'].map(getJson));
+                document.getElementById('totalLeads').textContent = totals.total_leads;
+                document.getElementById('totalSurplus').textContent = money.format(totals.total_surplus);
+                document.getElementById('totalInquiries').textContent = inquiries.length;
+                fill('leadsBody', leads.map((l) => [l.case_number, l.county, money.format(l.amount), l.owner_name, l.owner_address, l.status]));
+                fill('inquiriesBody', inquiries.map((i) => [i.created_at, i.name, i.email, i.property_address]));
+            } catch (err) {
+                alert('Could not load data: ' + err.message);
+            }
+        }
+
+        refresh();
+    </script>
+</body>
+</html>

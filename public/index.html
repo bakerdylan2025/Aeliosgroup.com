@@ -16,7 +16,6 @@
             <ul>
                 <li><a href="#services">Services</a></li>
                 <li><a href="#process">Our Process</a></li>
-                <li><a href="/admin.html" class="btn-secondary">Client Login</a></li>
                 <li><a href="#contact" class="btn-primary">Claim Your Funds</a></li>
             </ul>
         </nav>
@@ -40,7 +39,7 @@
                 <div class="card">
                     <div class="icon">🔍</div>
                     <h3>Expert Research</h3>
-                    <p>We use proprietary technology to identify unclaimed funds across Florida and Texas.</p>
+                    <p>We use proprietary technology to identify unclaimed funds in Washoe County, Nevada.</p>
                 </div>
                 <div class="card">
                     <div class="icon">⚖️</div>
@@ -63,15 +62,16 @@
                 <p>Enter your details and our team will perform a free record search.</p>
                 <form id="leadForm">
                     <div class="form-group">
-                        <input type="text" placeholder="Full Name" required>
+                        <input type="text" name="name" maxlength="200" placeholder="Full Name" required>
                     </div>
                     <div class="form-group">
-                        <input type="email" placeholder="Email Address" required>
+                        <input type="email" name="email" maxlength="200" placeholder="Email Address" required>
                     </div>
                     <div class="form-group">
-                        <input type="text" placeholder="Property Address (if known)">
+                        <input type="text" name="property_address" maxlength="500" placeholder="Property Address (if known)">
                     </div>
                     <button type="submit" class="btn-primary full-width">Submit Free Inquiry</button>
+                    <p id="formStatus" role="status"></p>
                 </form>
             </div>
         </div>
@@ -82,5 +82,24 @@
             <p>&copy; 2026 Aelios Group. All Rights Reserved.</p>
         </div>
     </footer>
+    <script>
+        document.getElementById('leadForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const form = e.target;
+            const status = document.getElementById('formStatus');
+            try {
+                const res = await fetch('/api/inquiries', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(Object.fromEntries(new FormData(form)))
+                });
+                if (!res.ok) throw new Error();
+                form.reset();
+                status.textContent = 'Thank you. We received your inquiry.';
+            } catch {
+                status.textContent = 'Sorry, that did not send. Please try again later.';
+            }
+        });
+    </script>
 </body>
 </html>

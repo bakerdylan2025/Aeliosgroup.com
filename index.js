@@ -1,422 +1,158 @@
 const express = require('express');
-const cors = require('cors');
-const sqlite3 = require('sqlite3').verbose();
-const { Client, Pool } = require('pg');
-const { exec } = require('child_process');
+const crypto = require('crypto');
 const path = require('path');
-const { promisify } = require('util');
+const { openDb } = require('./db');
 
-const execAsync = promisify(exec);
+const LEAD_FIELDS = [
+  'case_number', 'county', 'amount', 'status', 'owner_name', 'owner_address', 'owner_phone',
+  'owner_email', 'social_links', 'outreach_status', 'last_contact_date', 'expected_payment_date',
+  'claim_filed_date', 'county_approval_date', 'alert_level', 'alert_message',
+];
 
-const app = express();
-const port = process.env.PORT || 3001;
-
-app.use(cors());
-app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
-
-// Database setup - use PostgreSQL in production, SQLite in development
-let db;
-let dbAll, dbGet, dbRun;
-const isProduction = process.env.NODE_ENV === 'production' || process.env.DATABASE_URL;
-
-if (isProduction && process.env.DATABASE_URL) {
-  // PostgreSQL for production
-  console.log('Using PostgreSQL database');
-  const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    ssl: process.env.DATABASE_URL.includes('render.com') ? { rejectUnauthorized: false } : undefined
-  });
-
-  // Promisified PostgreSQL query functions
-  dbAll = async (query, params = []) => {
-    let paramIndex = 1;
-    const parameterized = query.replace(/\?/g, () => `$${paramIndex++}`);
-    const result = await pool.query(parameterized, params);
-    return result.rows;
+// Fixed-window limiter, per client IP, held in memory.
+function limiter(max, windowMs) {
+  const hits = new Map();
+  setInterval(() => hits.clear(), windowMs).unref();
+  return {
+    blocked: (req) => (hits.get(req.ip) || 0) >= max,
+    hit: (req) => hits.set(req.ip, (hits.get(req.ip) || 0) + 1),
   };
-
-  dbGet = async (query, params = []) => {
-    let paramIndex = 1;
-    const parameterized = query.replace(/\?/g, () => `$${paramIndex++}`);
-    const result = await pool.query(parameterized, params);
-    return result.rows[0];
-  };
-
-  dbRun = async (query, params = []) => {
-    let paramIndex = 1;
-    const parameterized = query.replace(/\?/g, () => `$${paramIndex++}`);
-    // For INSERT statements with RETURNING, add RETURNING id
-    let finalQuery = parameterized;
-    if (parameterized.trim().toUpperCase().startsWith('INSERT')) {
-      finalQuery = parameterized + ' RETURNING id';
-    }
-    const result = await pool.query(finalQuery, params);
-    return { lastID: result.rows[0]?.id, changes: result.rowCount };
-  };
-
-  // Initialize PostgreSQL database
-  (async () => {
-    try {
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS leads (
-          id SERIAL PRIMARY KEY,
-          case_number VARCHAR(255),
-          county VARCHAR(255),
-          amount NUMERIC(10, 2),
-          status VARCHAR(255) DEFAULT 'New',
-          date_added TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-          expected_payment_date DATE,
-          claim_filed_date DATE,
-          county_approval_date DATE,
-          alert_level VARCHAR(255),
-          alert_message TEXT,
-          owner_name VARCHAR(255),
-          owner_address TEXT,
-          owner_phone VARCHAR(50),
-          owner_email VARCHAR(255),
-          social_links TEXT,
-          outreach_status VARCHAR(50) DEFAULT 'Pending',
-          last_contact_date TIMESTAMP
-        )
-      `);
-
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS heirs (
-          id SERIAL PRIMARY KEY,
-          lead_id INTEGER,
-          name VARCHAR(255),
-          phone VARCHAR(255),
-          email VARCHAR(255),
-          address TEXT,
-          notes TEXT,
-          FOREIGN KEY (lead_id) REFERENCES leads (id) ON DELETE CASCADE
-        )
-      `);
-
-      console.log('PostgreSQL tables initialized');
-    } catch (err) {
-      console.error('Error initializing PostgreSQL:', err);
-    }
-  })();
-
-} else {
-  // SQLite for local development
-  console.log('Using SQLite database');
-  const dbPath = path.join(__dirname, 'database/aelios_surplus.db');
-  db = new sqlite3.Database(dbPath, (err) => {
-    if (err) {
-      console.error('Error connecting to SQLite database:', err.message);
-    } else {
-      console.log('Connected to SQLite database:', dbPath);
-    }
-  });
-
-  // Promisify database methods for SQLite
-  dbAll = promisify(db.all.bind(db));
-  dbGet = promisify(db.get.bind(db));
-  dbRun = promisify(db.run.bind(db));
 }
 
-// Root endpoint
-app.get('/', (req, res) => {
-  const dbType = isProduction && process.env.DATABASE_URL ? 'PostgreSQL' : 'SQLite';
-  res.send(`Aelios Surplus Funds Backend - Connected to ${dbType}`);
-});
+const digest = (s) => crypto.createHash('sha256').update(s).digest();
 
-// API endpoint to get dashboard data
-app.get('/api/dashboard', async (req, res) => {
-  try {
-    const data = {};
+function createApp(db) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1); // Render puts one proxy in front of the app
+  app.use((req, res, next) => {
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+    });
+    next();
+  });
+  app.use(express.json({ limit: '20kb' }));
 
-    const totalLeadsResult = await dbGet("SELECT COUNT(*) as total_leads FROM leads");
-    data.total_leads = totalLeadsResult.total_leads;
-
-    const totalSurplusResult = await dbGet("SELECT SUM(amount) as total_surplus FROM leads");
-    data.total_surplus = totalSurplusResult.total_surplus || 0;
-
-    const statusCountsResult = await dbAll("SELECT status, COUNT(*) as count FROM leads GROUP BY status");
-    data.status_counts = statusCountsResult;
-
-    const alertCountsResult = await dbAll("SELECT alert_level, COUNT(*) as count FROM leads WHERE alert_level IS NOT NULL GROUP BY alert_level");
-    data.alert_counts = alertCountsResult;
-
-    res.json(data);
-  } catch (err) {
-    console.error('Error fetching dashboard data:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// API endpoint to get all leads
-app.get('/api/leads', async (req, res) => {
-  try {
-    const sql = "SELECT * FROM leads ORDER BY amount DESC";
-    const results = await dbAll(sql);
-    res.json(results);
-  } catch (err) {
-    console.error('Error fetching leads:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// API endpoint to get a single lead by ID
-app.get('/api/leads/:id', async (req, res) => {
-  try {
-    const lead = await dbGet("SELECT * FROM leads WHERE id = ?", [req.params.id]);
-
-    if (lead) {
-      const heirs = await dbAll("SELECT * FROM heirs WHERE lead_id = ?", [req.params.id]);
-      lead.heirs = heirs;
-      res.json(lead);
-    } else {
-      res.status(404).json({ message: 'Lead not found' });
+  // Writes must be JSON, so another website cannot submit them with a plain form.
+  app.use('/api', (req, res, next) => {
+    if (['POST', 'PUT'].includes(req.method) && !req.is('application/json')) {
+      return res.status(415).json({ error: 'JSON required' });
     }
-  } catch (err) {
-    console.error('Error fetching lead:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
+    next();
+  });
 
-// API endpoint to get payment information
-app.get('/api/payments', async (req, res) => {
-  try {
-    const sql = `
-      SELECT id, case_number, amount, status, expected_payment_date,
-             claim_filed_date, county_approval_date
-      FROM leads
-      WHERE status IN ('Payment Pending', 'Paid', 'Claim Filed')
-      ORDER BY expected_payment_date DESC
-    `;
-    const results = await dbAll(sql);
-    res.json(results);
-  } catch (err) {
-    console.error('Error fetching payments:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// API endpoint to add a new lead
-app.post('/api/leads', async (req, res) => {
-  try {
-    const { case_number, county, amount, status, owner_name, owner_address, owner_phone, owner_email, social_links } = req.body;
-
-    const sql = `
-      INSERT INTO leads (case_number, county, amount, status, owner_name, owner_address, owner_phone, owner_email, social_links, date_added)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-    `;
-
-    const result = await dbRun(sql, [case_number, county, amount, status || 'New', owner_name, owner_address, owner_phone, owner_email, social_links]);
-    res.json({ id: result.lastID, message: 'Lead added successfully' });
-  } catch (err) {
-    console.error('Error adding lead:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// API endpoint to update a lead
-app.put('/api/leads/:id', async (req, res) => {
-  try {
-    const { status, expected_payment_date, claim_filed_date, county_approval_date, alert_level, alert_message, owner_phone, owner_email, social_links, outreach_status } = req.body;
-
-    const sql = `
-      UPDATE leads
-      SET status = ?, expected_payment_date = ?, claim_filed_date = ?,
-          county_approval_date = ?, alert_level = ?, alert_message = ?,
-          owner_phone = ?, owner_email = ?, social_links = ?, outreach_status = ?
-      WHERE id = ?
-    `;
-
-    await dbRun(sql, [status, expected_payment_date, claim_filed_date, county_approval_date, alert_level, alert_message, owner_phone, owner_email, social_links, outreach_status, req.params.id]);
-    res.json({ message: 'Lead updated successfully' });
-  } catch (err) {
-    console.error('Error updating lead:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// API endpoint to enrich a lead via skip trace
-app.post('/api/leads/:id/enrich', async (req, res) => {
-  try {
-    const lead = await dbGet("SELECT * FROM leads WHERE id = ?", [req.params.id]);
-    
-    if (!lead) {
-      return res.status(404).json({ error: "Lead not found" });
+  // ---- Public ----
+  const inquiryLimit = limiter(5, 60 * 60 * 1000);
+  app.post('/api/inquiries', async (req, res) => {
+    if (inquiryLimit.blocked(req)) return res.status(429).json({ error: 'Too many requests' });
+    const clean = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+    const name = clean(req.body?.name, 200);
+    const email = clean(req.body?.email, 200);
+    const property = clean(req.body?.property_address, 500);
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'Name and a valid email are required' });
     }
+    inquiryLimit.hit(req);
+    await db.run('INSERT INTO inquiries (name, email, property_address) VALUES (?, ?, ?)', [name, email, property]);
+    res.status(201).json({ ok: true });
+  });
 
-    const skipTracePath = path.join(__dirname, 'scrapers/skip_trace.py');
-    const command = `python3 "${skipTracePath}" --name "${lead.owner_name}" --address "${lead.owner_address || ''}"`;
+  app.use(express.static(path.join(__dirname, 'public')));
 
-    const { stdout, stderr } = await execAsync(command);
-    const enrichedData = JSON.parse(stdout);
-
-    if (enrichedData.success) {
-      const sql = `
-        UPDATE leads
-        SET owner_phone = ?, owner_email = ?, social_links = ?, outreach_status = 'Enriched'
-        WHERE id = ?
-      `;
-      await dbRun(sql, [enrichedData.phone, enrichedData.email, enrichedData.social, req.params.id]);
-      res.json({ success: true, data: enrichedData });
-    } else {
-      res.status(500).json({ error: "Enrichment failed", details: stderr });
+  // ---- Everything below needs the admin login ----
+  const loginLimit = limiter(10, 15 * 60 * 1000);
+  function requireAdmin(req, res, next) {
+    const { ADMIN_USER, ADMIN_PASSWORD } = process.env;
+    if (!ADMIN_USER || !ADMIN_PASSWORD) {
+      return res.status(503).send('Admin is disabled: set ADMIN_USER and ADMIN_PASSWORD.');
     }
-  } catch (err) {
-    console.error('Error enriching lead:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// API endpoint to trigger outreach
-app.post('/api/leads/:id/outreach', async (req, res) => {
-  try {
-    const { method } = req.body;
-    const lead = await dbGet("SELECT * FROM leads WHERE id = ?", [req.params.id]);
-    
-    if (!lead) return res.status(404).json({ error: "Lead not found" });
-    
-    const contact = method === 'sms' ? lead.owner_phone : lead.owner_email;
-    if (!contact) return res.status(400).json({ error: `Missing ${method} contact info. Run Skip Trace first.` });
-
-    const outreachPath = path.join(__dirname, 'scrapers/outreach.py');
-    const command = `python3 "${outreachPath}" --method "${method}" --name "${lead.owner_name}" --contact "${contact}" --case "${lead.case_number}" --amount "${lead.amount}"`;
-
-    const { stdout } = await execAsync(command);
-    const result = JSON.parse(stdout);
-
-    if (result.success) {
-      await dbRun("UPDATE leads SET outreach_status = ?, last_contact_date = datetime('now') WHERE id = ?", [`Contacted (${method.toUpperCase()})`, req.params.id]);
-      res.json(result);
-    } else {
-      res.status(500).json({ error: "Outreach failed" });
+    if (loginLimit.blocked(req)) return res.status(429).send('Too many failed logins. Try later.');
+    const [scheme, encoded] = (req.headers.authorization || '').split(' ');
+    if (scheme === 'Basic' && encoded) {
+      const given = Buffer.from(encoded, 'base64').toString();
+      if (crypto.timingSafeEqual(digest(given), digest(`${ADMIN_USER}:${ADMIN_PASSWORD}`))) return next();
+      loginLimit.hit(req);
     }
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.set('WWW-Authenticate', 'Basic realm="Aelios Admin"').status(401).send('Login required');
   }
-});
 
-// API endpoint to add an heir
-app.post('/api/heirs', async (req, res) => {
-  try {
-    const { lead_id, name, phone, email, address, notes } = req.body;
+  app.get(['/admin', '/admin.html'], requireAdmin, (req, res) =>
+    res.sendFile(path.join(__dirname, 'private/admin.html')));
 
-    const sql = `
-      INSERT INTO heirs (lead_id, name, phone, email, address, notes)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `;
+  const api = express.Router();
+  api.use(requireAdmin);
 
-    const result = await dbRun(sql, [lead_id, name, phone, email, address, notes]);
-    res.json({ id: result.lastID, message: 'Heir added successfully' });
-  } catch (err) {
-    console.error('Error adding heir:', err.message);
-    res.status(500).json({ error: err.message });
+  api.get('/dashboard', async (req, res) => {
+    const totals = await db.get('SELECT COUNT(*) AS n, SUM(amount) AS total FROM leads');
+    res.json({ total_leads: Number(totals.n), total_surplus: Number(totals.total || 0) });
+  });
+
+  api.get('/inquiries', async (req, res) =>
+    res.json(await db.all('SELECT * FROM inquiries ORDER BY id DESC')));
+
+  api.get('/leads', async (req, res) =>
+    res.json(await db.all('SELECT * FROM leads ORDER BY amount DESC')));
+
+  api.get('/leads/:id', async (req, res) => {
+    const id = Number(req.params.id);
+    const lead = Number.isInteger(id) && (await db.get('SELECT * FROM leads WHERE id = ?', [id]));
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    lead.heirs = await db.all('SELECT * FROM heirs WHERE lead_id = ?', [id]);
+    res.json(lead);
+  });
+
+  api.post('/leads', async (req, res) => {
+    const fields = LEAD_FIELDS.filter((f) => req.body?.[f] !== undefined);
+    if (!fields.includes('case_number')) return res.status(400).json({ error: 'case_number is required' });
+    const row = await db.get(
+      `INSERT INTO leads (${fields.join(', ')}) VALUES (${fields.map(() => '?').join(', ')}) RETURNING id`,
+      fields.map((f) => req.body[f]));
+    res.status(201).json({ id: row.id });
+  });
+
+  // Updates only the fields you send; the rest are left alone.
+  api.put('/leads/:id', async (req, res) => {
+    const id = Number(req.params.id);
+    const fields = LEAD_FIELDS.filter((f) => req.body?.[f] !== undefined);
+    if (!Number.isInteger(id) || !fields.length) return res.status(400).json({ error: 'Nothing to update' });
+    const row = await db.get(
+      `UPDATE leads SET ${fields.map((f) => `${f} = ?`).join(', ')} WHERE id = ? RETURNING id`,
+      [...fields.map((f) => req.body[f]), id]);
+    if (!row) return res.status(404).json({ error: 'Lead not found' });
+    res.json({ ok: true });
+  });
+
+  api.post('/heirs', async (req, res) => {
+    const { lead_id, name, phone, email, address, notes } = req.body || {};
+    if (!Number.isInteger(lead_id) || !name) return res.status(400).json({ error: 'lead_id and name are required' });
+    const row = await db.get(
+      'INSERT INTO heirs (lead_id, name, phone, email, address, notes) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
+      [lead_id, name, phone, email, address, notes]);
+    res.status(201).json({ id: row.id });
+  });
+
+  app.use('/api', api);
+
+  // Never send database or stack details to the client.
+  app.use((err, req, res, next) => {
+    console.error(err);
+    res.status(err.status || 500).json({ error: 'Request failed' });
+  });
+
+  return app;
+}
+
+async function main() {
+  if (process.env.NODE_ENV === 'production' && !process.env.DATABASE_URL) {
+    console.warn('WARNING: no DATABASE_URL. Data in SQLite is lost when the host redeploys.');
   }
-});
+  const app = createApp(await openDb());
+  const port = process.env.PORT || 3001;
+  app.listen(port, () => console.log(`Server running on port ${port}`));
+}
 
-// API endpoint to run Florida scraper
-app.post('/api/scrapers/florida', async (req, res) => {
-  try {
-    const { county } = req.body;
-    const scraperPath = path.join(__dirname, 'scrapers/florida_counties.py');
+if (require.main === module) main();
 
-    const command = county
-      ? `python3 "${scraperPath}" --county "${county}"`
-      : `python3 "${scraperPath}"`;
-
-    const { stdout, stderr } = await execAsync(command);
-
-    res.json({
-      success: true,
-      output: stdout,
-      error: stderr || null
-    });
-  } catch (err) {
-    console.error('Error running Florida scraper:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// API endpoint to run Texas scraper
-app.post('/api/scrapers/texas', async (req, res) => {
-  try {
-    const { county } = req.body;
-    const scraperPath = path.join(__dirname, 'scrapers/texas_counties.py');
-
-    const command = county
-      ? `python3 "${scraperPath}" --county "${county}"`
-      : `python3 "${scraperPath}"`;
-
-    const { stdout, stderr } = await execAsync(command);
-
-    res.json({
-      success: true,
-      output: stdout,
-      error: stderr || null
-    });
-  } catch (err) {
-    console.error('Error running Texas scraper:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// API endpoint to generate email template
-app.post('/api/templates/email', async (req, res) => {
-  try {
-    const { heir_name, case_number, county, amount } = req.body;
-    const templatePath = path.join(__dirname, 'templates/template_filler.py');
-
-    const command = `python3 "${templatePath}" --type email --heir_name "${heir_name}" --case_number "${case_number}" --county "${county}" --amount "${amount}"`;
-
-    const { stdout, stderr } = await execAsync(command);
-
-    res.json({
-      success: true,
-      email: stdout,
-      error: stderr || null
-    });
-  } catch (err) {
-    console.error('Error generating email:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// API endpoint to generate letter template
-app.post('/api/templates/letter', async (req, res) => {
-  try {
-    const { heir_name, case_number, county, amount, heir_address } = req.body;
-    const templatePath = path.join(__dirname, 'templates/template_filler.py');
-
-    const command = `python3 "${templatePath}" --type letter --heir_name "${heir_name}" --case_number "${case_number}" --county "${county}" --amount "${amount}" --heir_address "${heir_address}"`;
-
-    const { stdout, stderr } = await execAsync(command);
-
-    res.json({
-      success: true,
-      letter: stdout,
-      error: stderr || null
-    });
-  } catch (err) {
-    console.error('Error generating letter:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.listen(port, () => {
-  console.log(`Server running at http://localhost:${port}`);
-});
-
-// Graceful shutdown
-process.on('SIGINT', () => {
-  if (db && db.close) {
-    db.close((err) => {
-      if (err) {
-        console.error('Error closing database:', err.message);
-      } else {
-        console.log('Database connection closed.');
-      }
-      process.exit(0);
-    });
-  } else {
-    process.exit(0);
-  }
-});
+module.exports = { createApp };
